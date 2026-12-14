@@ -130,6 +130,8 @@ declare const ASC_FEATURE_RELAXED_SIMD: bool;
 declare const ASC_FEATURE_EXTENDED_CONST: bool;
 /** Whether the string references feature is enabled. */
 declare const ASC_FEATURE_STRINGREF: bool;
+/** Whether the closures feature is enabled (TessaScript). */
+declare const ASC_FEATURE_CLOSURES: bool;
 /** Major version of the compiler. */
 declare const ASC_VERSION_MAJOR: i32;
 /** Minor version of the compiler. */

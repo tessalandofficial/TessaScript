@@ -1,0 +1,6 @@
+{
+  "asc_flags": [
+    "--enable", "exception-handling",
+    "--exportRuntime"
+  ]
+}

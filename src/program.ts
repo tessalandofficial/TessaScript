@@ -144,6 +144,10 @@ import {
 } from "./flow";
 
 import {
+  EnvScope
+} from "./closures";
+
+import {
   Parser
 } from "./parser";
 
@@ -1091,6 +1095,8 @@ export class Program extends DiagnosticEmitter {
       i64_new(options.hasFeature(Feature.Strings) ? 1 : 0, 0));
     this.registerConstantInteger(CommonNames.ASC_FEATURE_SHARED_EVERYTHING, Type.bool,
       i64_new(options.hasFeature(Feature.Strings) ? 1 : 0, 0));
+    this.registerConstantInteger(CommonNames.ASC_FEATURE_CLOSURES, Type.bool,
+      i64_new(options.hasFeature(Feature.Closures) ? 1 : 0, 0));
 
     // remember deferred elements
     let queuedImports = new Array<QueuedImport>();
@@ -3687,6 +3693,15 @@ export class Local extends VariableLikeElement {
   declaredByFlow(flow: Flow): bool {
     return this.parent == flow.targetFunction;
   }
+
+  // TessaScript: closures
+
+  /** Environment holding this local if captured by a closure. */
+  envScope: EnvScope | null = null;
+  /** Offset of this local's slot within its environment, if captured. */
+  envOffset: i32 = 0;
+  /** Whether this local is a constant, if captured. */
+  envConst: bool = false;
 }
 
 /** A yet unresolved function prototype. */
@@ -3815,6 +3830,13 @@ export class Function extends TypedElement {
   nextInlineId: i32 = 0;
   /** Counting id of anonymous inner functions. */
   nextAnonymousId: i32 = 0;
+
+  // TessaScript: closures
+
+  /** Environment in scope where this closure was created, if it captures any bindings. */
+  closureBase: EnvScope | null = null;
+  /** Local caching the closure's environment on entry. */
+  closureEnvLocal: Local | null = null;
 
   /** Constructs a new concrete function. */
   constructor(

@@ -222,10 +222,11 @@
       " gc                  Garbage collection (WIP).",
       " stringref           String reference types.",
       " relaxed-simd        Relaxed SIMD operations.",
+      " exception-handling  Exception handling (try/catch/finally).",
+      " closures            Closures capturing outer variables.",
       ""
     ],
     "TODO_doesNothingYet": [
-      " exception-handling  Exception handling.",
       " tail-calls          Tail call operations.",
       " multi-value         Multi value types.",
       " memory64            Memory64 operations.",

@@ -10846,8 +10846,11 @@ export function compileVisitGlobals(compiler: Compiler): void {
     let globalType = global.type;
     let classReference = globalType.getClass();
     if (
-      classReference &&
-      !classReference.hasDecorator(DecoratorFlags.Unmanaged) &&
+      (classReference
+        ? !classReference.hasDecorator(DecoratorFlags.Unmanaged)
+        // TessaScript: function-typed globals may hold heap-allocated closures
+        : globalType.signatureReference != null && compiler.options.hasFeature(Feature.Closures)
+      ) &&
       global.is(CommonFlags.Compiled)
     ) {
       if (global.is(CommonFlags.Inlined)) {

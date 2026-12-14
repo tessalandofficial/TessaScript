@@ -1,0 +1,7 @@
+{
+  "asc_flags": [
+  ],
+  "stderr": [
+    "AS103: Feature 'exception-handling' is not enabled."
+  ]
+}

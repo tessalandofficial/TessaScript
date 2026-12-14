@@ -36,6 +36,14 @@ import {
 } from "./program";
 
 import {
+  EnvScope
+} from "./closures";
+
+import {
+  FinallyContext
+} from "./exceptions";
+
+import {
   TypeRef,
   ExpressionId,
   ExpressionRef,
@@ -265,6 +273,10 @@ export class Flow {
   trueFlows: Map<ExpressionRef,Flow> | null = null;
   /** Alternative flows if a compound expression is false-ish. */
   falseFlows: Map<ExpressionRef,Flow> | null = null;
+  /** Innermost closure environment in scope (TessaScript). */
+  envScope: EnvScope | null = null;
+  /** Innermost `finally` clause a `return`, `break` or `continue` must run (TessaScript). */
+  finallyContext: FinallyContext | null = null;
 
   /** Tests if this is an inline flow. */
   get isInline(): bool {
@@ -361,6 +373,8 @@ export class Flow {
       assert(!this.thisFieldFlags);
     }
     branch.inlineReturnLabel = this.inlineReturnLabel;
+    branch.envScope = this.envScope;
+    branch.finallyContext = this.finallyContext;
     return branch;
   }
 

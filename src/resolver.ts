@@ -94,6 +94,10 @@ import {
 } from "./common";
 
 import {
+  Feature
+} from "../std/assembly/shared/feature";
+
+import {
   cloneMap,
   isPowerOf2
 } from "./util";
@@ -1208,6 +1212,21 @@ export class Resolver extends DiagnosticEmitter {
     }
     let name = node.text;
     let element: Element | null;
+    // TessaScript: closures see block-scoped locals of all enclosing functions,
+    // which take precedence over same-named globals.
+    if (ctxFlow.outer && this.program.options.hasFeature(Feature.Closures)) {
+      let local = ctxFlow.lookupLocal(name);
+      let outerFlow: Flow | null = ctxFlow.outer;
+      while (!local && outerFlow) {
+        local = outerFlow.lookupLocal(name);
+        outerFlow = outerFlow.outer;
+      }
+      if (local) {
+        this.currentThisExpression = null;
+        this.currentElementExpression = null;
+        return local;
+      }
+    }
     if (element = ctxFlow.lookup(name)) {
       this.currentThisExpression = null;
       this.currentElementExpression = null;
@@ -2213,6 +2232,23 @@ export class Resolver extends DiagnosticEmitter {
         this.currentThisExpression = null;
         this.currentElementExpression = null;
         return thisLocal;
+      }
+    }
+    // TessaScript: `this` captured by an arrow function
+    let sourceFunction = ctxFlow.sourceFunction;
+    if (!sourceFunction.signature.thisType) {
+      let envScope = sourceFunction.closureBase;
+      while (envScope) {
+        let thisType = envScope.thisType;
+        if (thisType) {
+          let thisClass = thisType.getClass();
+          if (thisClass) {
+            this.currentThisExpression = null;
+            this.currentElementExpression = null;
+            return thisClass;
+          }
+        }
+        envScope = envScope.parent;
       }
     }
     let parent = ctxFlow.sourceFunction.parent;

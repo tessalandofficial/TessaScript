@@ -219,6 +219,14 @@ import {
 } from "./passes/shadowstack";
 
 import {
+  Closures
+} from "./closures";
+
+import {
+  Exceptions
+} from "./exceptions";
+
+import {
   liftRequiresExportRuntime,
   lowerRequiresExportRuntime
 } from "./bindings/js";
@@ -480,6 +488,10 @@ export class Compiler extends DiagnosticEmitter {
   hasCustomFunctionExports: bool = false;
   /** Whether the module would use the exported runtime to lift/lower. */
   desiresExportRuntime: bool = false;
+  /** Closure support (TessaScript). */
+  closures!: Closures;
+  /** Exception handling support (TessaScript). */
+  exceptions!: Exceptions;
 
   /** Compiles a {@link Program} to a {@link Module} using the specified options. */
   static compile(program: Program): Module {
@@ -529,6 +541,8 @@ export class Compiler extends DiagnosticEmitter {
     this.currentFlow = startFunctionInstance.flow;
     this.currentBody = new Array<ExpressionRef>();
     this.shadowStack = new ShadowStackPass(this);
+    this.closures = new Closures(this);
+    this.exceptions = new Exceptions(this);
   }
 
   /** Performs compilation of the underlying {@link Program} to a {@link Module}. */
@@ -765,6 +779,7 @@ export class Compiler extends DiagnosticEmitter {
     // Run custom passes
     if (hasShadowStack) {
       this.shadowStack.walkModule();
+      this.exceptions.instrumentExports(); // TessaScript
     }
     if (program.lookup("ASC_RTRACE") != null) {
       new RtraceMemory(this).walkModule();
@@ -1798,6 +1813,9 @@ export class Compiler extends DiagnosticEmitter {
       : null;
     let bodyStartIndex = stmts.length;
 
+    // TessaScript: set up closure environments
+    let envScope = this.closures.enterFunction(instance, flow, stmts);
+
     // compile statements
     if (bodyNode.kind == NodeKind.Block) {
       stmts = this.compileStatements((<BlockStatement>bodyNode).statements, stmts);
@@ -1824,6 +1842,7 @@ export class Compiler extends DiagnosticEmitter {
         flow.set(FlowFlags.Returns | FlowFlags.Terminates);
       }
     }
+    this.closures.finalizeScope(envScope);
 
     // Make constructors return their instance pointer, and prepend a conditional
     // allocation if any code path accesses `this`.
@@ -2253,6 +2272,7 @@ export class Compiler extends DiagnosticEmitter {
       case NodeKind.IndexSignature:
       case NodeKind.TypeDeclaration: break;
       default: { // otherwise a top-level statement that is part of the start function's body
+        if (this.closures.enabled) this.closures.analyzeTopLevelStatement(statement); // TessaScript
         let stmt = this.compileStatement(statement);
         if (getExpressionId(stmt) != ExpressionId.Nop) body.push(stmt);
         break;
@@ -2363,6 +2383,8 @@ export class Compiler extends DiagnosticEmitter {
       stmts.length = 0;
     }
     let flow = this.currentFlow;
+    let envScope = this.closures.enterBlock(statements, flow); // TessaScript
+    if (envScope) stmts.push(envScope.allocExpr);
     for (let i = 0; i < numStatements; ++i) {
       let stmt = this.compileStatement(statements[i]);
       switch (getExpressionId(stmt)) {
@@ -2378,6 +2400,7 @@ export class Compiler extends DiagnosticEmitter {
       }
       if (flow.isAny(FlowFlags.Terminates | FlowFlags.Breaks)) break;
     }
+    this.closures.finalizeScope(envScope);
     return stmts;
   }
 
@@ -2436,7 +2459,7 @@ export class Compiler extends DiagnosticEmitter {
       return module.unreachable();
     }
     flow.set(FlowFlags.Breaks);
-    return module.br(breakLabel);
+    return this.exceptions.makeJump(flow.finallyContext, breakLabel); // TessaScript: runs `finally` clauses
   }
 
   private compileContinueStatement(
@@ -2463,7 +2486,7 @@ export class Compiler extends DiagnosticEmitter {
       return module.unreachable();
     }
     flow.set(FlowFlags.Continues | FlowFlags.Terminates);
-    return module.br(continueLabel);
+    return this.exceptions.makeJump(flow.finallyContext, continueLabel); // TessaScript: runs `finally` clauses
   }
 
   private compileDoStatement(
@@ -2625,6 +2648,8 @@ export class Compiler extends DiagnosticEmitter {
     let flow = outerFlow.fork();
     this.currentFlow = flow;
     let stmts = new Array<ExpressionRef>();
+    let headerEnvScope = this.closures.enterNode(statement, flow); // TessaScript
+    if (headerEnvScope) stmts.push(headerEnvScope.allocExpr);
     let initializer = statement.initializer;
     if (initializer) {
       assert(
@@ -2651,6 +2676,7 @@ export class Compiler extends DiagnosticEmitter {
         );
         outerFlow.inherit(flow);
         this.currentFlow = outerFlow;
+        this.closures.finalizeScope(headerEnvScope);
         return module.flatten(stmts);
       }
     } else {
@@ -2700,6 +2726,11 @@ export class Compiler extends DiagnosticEmitter {
     // Compile the incrementor if it possibly executes
     let possiblyLoops = possiblyContinues || possiblyFallsThrough;
     if (possiblyLoops) {
+      // TessaScript: each iteration gets a copy of the header's bindings
+      if (headerEnvScope) {
+        this.currentFlow = flow;
+        bodyStmts.push(this.closures.makeIterationCopy(headerEnvScope, flow));
+      }
       let incrementor = statement.incrementor;
       if (incrementor) {
         this.currentFlow = flow;
@@ -2737,6 +2768,7 @@ export class Compiler extends DiagnosticEmitter {
     if (outerFlow.is(FlowFlags.Terminates)) {
       stmts.push(module.unreachable());
     }
+    this.closures.finalizeScope(headerEnvScope);
     return module.flatten(stmts);
   }
 
@@ -2873,6 +2905,10 @@ export class Compiler extends DiagnosticEmitter {
     // Remember that this flow returns
     flow.set(FlowFlags.Returns | FlowFlags.Terminates);
 
+    // TessaScript: run enclosing `finally` clauses first
+    let finallyContext = flow.finallyContext;
+    if (finallyContext) return this.exceptions.makeReturn(finallyContext, expr, flow);
+
     // Handle inline return
     if (flow.isInline) {
       let inlineReturnLabel = assert(flow.inlineReturnLabel);
@@ -2967,9 +3003,11 @@ export class Compiler extends DiagnosticEmitter {
 
       let isLast = i == numCases - 1;
       let nextLabel = isLast ? breakLabel : `case${i + 1}|${label}`;
-      let stmts = new Array<ExpressionRef>(1 + numStatements);
+      let stmts = new Array<ExpressionRef>(2 + numStatements);
       stmts[0] = currentBlock;
       let count = 1;
+      let caseEnvScope = this.closures.enterBlock(statements, innerFlow); // TessaScript
+      if (caseEnvScope) stmts[count++] = caseEnvScope.allocExpr;
       let possiblyFallsThrough = true;
       for (let j = 0; j < numStatements; ++j) {
         let stmt = this.compileStatement(statements[j]);
@@ -2982,6 +3020,7 @@ export class Compiler extends DiagnosticEmitter {
         }
       }
       stmts.length = count;
+      this.closures.finalizeScope(caseEnvScope);
       fallThroughFlow = possiblyFallsThrough ? innerFlow : null;
       let possiblyBreaks = innerFlow.isAny(FlowFlags.Breaks | FlowFlags.ConditionallyBreaks);
       innerFlow.unset(FlowFlags.Breaks | FlowFlags.ConditionallyBreaks); // clear
@@ -3018,7 +3057,7 @@ export class Compiler extends DiagnosticEmitter {
   private compileThrowStatement(
     statement: ThrowStatement
   ): ExpressionRef {
-    // TODO: requires exception-handling spec.
+    if (this.exceptions.enabled) return this.exceptions.compileThrow(statement); // TessaScript
     let flow = this.currentFlow;
 
     // Remember that this branch throws
@@ -3040,14 +3079,7 @@ export class Compiler extends DiagnosticEmitter {
   private compileTryStatement(
     statement: TryStatement
   ): ExpressionRef {
-    // TODO: can't yet support something like: try { return ... } finally { ... }
-    // worthwhile to investigate lowering returns to block results (here)?
-    this.error(
-      DiagnosticCode.Not_implemented_0,
-      statement.range,
-      "Exceptions"
-    );
-    return this.module.unreachable();
+    return this.exceptions.compileTry(statement); // TessaScript
   }
 
   /** Compiles a variable statement. Returns `0` if an initializer is not necessary. */
@@ -3237,6 +3269,10 @@ export class Compiler extends DiagnosticEmitter {
           local = flow.targetFunction.addLocal(type, name, declaration);
           flow.unsetLocalFlag(local.index, ~0);
           if (isConst) flow.setLocalFlag(local.index, LocalFlags.Constant);
+        }
+        // TessaScript: captured bindings live in the scope's environment
+        if (!local.envScope && this.closures.isCaptured(declaration)) {
+          this.closures.bindLocal(local, declaration, isConst, flow);
         }
         if (initExpr) {
           initializers.push(
@@ -5705,7 +5741,7 @@ export class Compiler extends DiagnosticEmitter {
           if (!this.compileGlobalLazy(<Global>target, expression)) {
             return this.module.unreachable();
           }
-        } else if (!(<Local>target).declaredByFlow(flow)) {
+        } else if (!(<Local>target).declaredByFlow(flow) && !(<Local>target).envScope) {
           // TODO: closures
           this.error(
             DiagnosticCode.Not_implemented_0,
@@ -5841,7 +5877,12 @@ export class Compiler extends DiagnosticEmitter {
     switch (target.kind) {
       case ElementKind.Local: {
         let local = <Local>target;
-        if (flow.isLocalFlag(local.index, LocalFlags.Constant, true)) {
+        let envScope = local.envScope;
+        if (
+          envScope && envScope.owner != flow.targetFunction
+            ? local.envConst // TessaScript: captured from an enclosing function
+            : flow.isLocalFlag(local.index, LocalFlags.Constant, true)
+        ) {
           this.error(
             DiagnosticCode.Cannot_assign_to_0_because_it_is_a_constant_or_a_read_only_property,
             valueExpression.range, target.internalName
@@ -6032,6 +6073,15 @@ export class Compiler extends DiagnosticEmitter {
     let type = local.type;
     assert(type != Type.void);
     let localIndex = local.index;
+
+    // TessaScript: captured locals live in their scope's environment
+    let envScope = local.envScope;
+    if (envScope) {
+      if (envScope.owner == flow.targetFunction) {
+        flow.setLocalFlag(localIndex, LocalFlags.Initialized);
+      }
+      return this.closures.makeStore(local, valueExpr, valueType, tee, flow);
+    }
 
     if (type.isNullableReference) {
       if (!valueType.isNullableReference || flow.isNonnull(valueExpr, type)) flow.setLocalFlag(localIndex, LocalFlags.NonNull);
@@ -6622,6 +6672,9 @@ export class Compiler extends DiagnosticEmitter {
     if (original.is(CommonFlags.Constructor)) flow.set(FlowFlags.CtorParamContext);
     this.currentFlow = flow;
 
+    // TessaScript: a closure's stub receives and passes on the environment
+    let closureEnvLocal = this.closures.enterVarargsStub(original, stub, stmts);
+
     // create a br_table switching over the number of optional parameters provided
     let numNames = numOptional + 1; // incl. outer block
     let names = new Array<string>(numNames);
@@ -6679,6 +6732,7 @@ export class Compiler extends DiagnosticEmitter {
     stmts.push(
       table
     );
+    if (closureEnvLocal) stmts.push(this.closures.makeEnvRestore(closureEnvLocal));
     stmts.push(
       // assume this will always succeed (can just use name as the reportNode)
       this.makeCallDirect(original, forwardedOperands, original.declaration.name)
@@ -7133,15 +7187,25 @@ export class Compiler extends DiagnosticEmitter {
     // provided, so we must set `argumentsLength` in any case. Inject setting it
     // into the index argument, which becomes executed last after any operands.
     let argumentsLength = this.ensureArgumentsLength();
-    let functionArgWithVararg = module.block(null, [
-      module.global_set(argumentsLength, module.i32(numArguments)),
-      functionArg
-    ], sizeTypeRef);
+    let indexExpr: ExpressionRef;
+    if (this.closures.enabled) {
+      // TessaScript: also hand the closure's environment to the callee
+      indexExpr = module.block(null, [
+        module.global_set(argumentsLength, module.i32(numArguments)),
+        this.closures.makeIndirectCallIndex(functionArg, signature.type, this.currentFlow, stmts)
+      ], TypeRef.I32);
+    } else {
+      let functionArgWithVararg = module.block(null, [
+        module.global_set(argumentsLength, module.i32(numArguments)),
+        functionArg
+      ], sizeTypeRef);
+      indexExpr = module.load(4, false, functionArgWithVararg, TypeRef.I32); // ._index
+    }
 
     if (operands) this.operandsTostack(signature, operands);
     let expr = module.call_indirect(
       null, // TODO: handle multiple tables
-      module.load(4, false, functionArgWithVararg, TypeRef.I32), // ._index
+      indexExpr,
       operands,
       signature.paramRefs,
       signature.resultRefs
@@ -7237,6 +7301,7 @@ export class Compiler extends DiagnosticEmitter {
     let instance: Function | null;
     let contextualTypeArguments = cloneMap(flow.contextualTypeArguments);
     let module = this.module;
+    let selfLocal: Local | null = null; // TessaScript
 
     // compile according to context. this differs from a normal function in that omitted parameter
     // and return types can be inferred and omitted arguments can be replaced with dummies.
@@ -7335,6 +7400,7 @@ export class Compiler extends DiagnosticEmitter {
         contextualTypeArguments
       );
       instance.flow.outer = flow;
+      if (!this.closures.prepareClosure(instance, declaration.body, flow, expression)) return module.unreachable(); // TessaScript
       let worked = this.compileFunction(instance);
       this.currentType = contextualSignature.type;
       if (!worked) return module.unreachable();
@@ -7344,21 +7410,37 @@ export class Compiler extends DiagnosticEmitter {
       instance = this.resolver.resolveFunction(prototype, null, contextualTypeArguments);
       if (!instance) return this.module.unreachable();
       instance.flow.outer = flow;
+      if (!this.closures.prepareClosure(instance, declaration.body, flow, expression)) return module.unreachable(); // TessaScript
+      // TessaScript: a captured function declaration is in scope in its own body
+      if (!isSemanticallyAnonymous) selfLocal = this.closures.bindFunctionDeclaration(instance, expression, flow);
       let worked = this.compileFunction(instance);
       this.currentType = instance.signature.type;
       if (!worked) return module.unreachable();
     }
 
-    let offset = this.ensureRuntimeFunction(instance); // reports
-    let expr = this.options.isWasm64
-      ? module.i64(i64_low(offset), i64_high(offset))
-      : module.i32(i64_low(offset));
+    let expr: ExpressionRef;
+    if (instance.closureBase) {
+      // TessaScript: closures are allocated with their environment
+      let type = this.currentType;
+      expr = this.closures.makeClosure(instance, flow);
+      this.currentType = type;
+    } else {
+      let offset = this.ensureRuntimeFunction(instance); // reports
+      expr = this.options.isWasm64
+        ? module.i64(i64_low(offset), i64_high(offset))
+        : module.i32(i64_low(offset));
+    }
 
     // add a constant local referring to the function if applicable
     if (!isSemanticallyAnonymous) {
       let fname = instance.name;
       let existingLocal = flow.getScopedLocal(fname);
-      if (existingLocal) {
+      if (existingLocal && existingLocal == selfLocal) { // TessaScript
+        if (existingLocal.envScope) {
+          expr = this.closures.makeStore(existingLocal, expr, existingLocal.type, true, flow);
+          this.currentType = existingLocal.type;
+        }
+      } else if (existingLocal) {
         if (!existingLocal.declaration.range.source.isNative) {
           this.errorRelated(
             DiagnosticCode.Duplicate_identifier_0,
@@ -7376,7 +7458,12 @@ export class Compiler extends DiagnosticEmitter {
         let ftype = instance.type;
         let local = flow.addScopedLocal(instance.name, ftype);
         flow.setLocalFlag(local.index, LocalFlags.Constant | LocalFlags.Initialized);
-        expr = module.local_tee(local.index, expr, ftype.isManaged);
+        if (this.closures.isCaptured(expression) && this.closures.bindLocal(local, expression, true, flow)) {
+          expr = this.closures.makeStore(local, expr, ftype, true, flow); // TessaScript
+          this.currentType = ftype;
+        } else {
+          expr = module.local_tee(local.index, expr, ftype.isManaged);
+        }
       }
     }
 
@@ -7440,6 +7527,9 @@ export class Compiler extends DiagnosticEmitter {
       case NodeKind.This: {
         let thisType = sourceFunction.signature.thisType;
         if (!thisType) {
+          // TessaScript: `this` captured by an arrow function
+          let thisLoad = this.closures.makeThisLoad(flow);
+          if (thisLoad) return thisLoad;
           this.error(
             DiagnosticCode._this_cannot_be_referenced_in_current_location,
             expression.range
@@ -7545,6 +7635,17 @@ export class Compiler extends DiagnosticEmitter {
           return this.compileInlineConstant(local, contextualType, constraints);
         }
         let localIndex = local.index;
+        // TessaScript: captured locals live in their scope's environment
+        let envScope = local.envScope;
+        if (envScope) {
+          if (envScope.owner == flow.targetFunction && !flow.isLocalFlag(localIndex, LocalFlags.Initialized)) {
+            this.error(
+              DiagnosticCode.Variable_0_is_used_before_being_assigned,
+              expression.range, local.name
+            );
+          }
+          return this.closures.makeLoad(local, flow);
+        }
         if (!flow.isLocalFlag(localIndex, LocalFlags.Initialized)) {
           this.error(
             DiagnosticCode.Variable_0_is_used_before_being_assigned,

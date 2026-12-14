@@ -1,0 +1,10 @@
+{
+  "asc_flags": [
+    "--enable", "exception-handling"
+  ],
+  "stderr": [
+    "TS2322: Type '~lib/string/String | null' is not assignable to type '~lib/string/String'.",
+    "TS2322: Type '~lib/string/String' is not assignable to type '~lib/error/Error'.",
+    "TS2322: Type '~lib/error/Error | null' is not assignable to type '~lib/error/Error'."
+  ]
+}

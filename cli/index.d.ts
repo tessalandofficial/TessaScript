@@ -130,6 +130,8 @@ export interface CompilerOptions {
   exportTable?: boolean;
   /** Exports the start function instead of calling it implicitly. */
   exportStart?: string;
+  /** Makes scripts interruptible by calling 'env.refuel' when fuel runs out (TessaScript). */
+  fuel?: boolean;
   /** "Adds one or multiple paths to custom library components. */
   lib?: string | string[];
   /** Adds one or multiple paths to package resolution. */

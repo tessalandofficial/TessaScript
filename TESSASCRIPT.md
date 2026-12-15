@@ -2,14 +2,15 @@ TessaScript
 ===========
 
 TessaScript is a fork of [AssemblyScript](https://github.com/AssemblyScript/assemblyscript)
-that adds two opt-in features:
+that adds three opt-in features:
 
 | Flag | Feature |
 |---|---|
 | `--enable closures` | Function expressions can capture variables (and `this`) of enclosing functions |
 | `--enable exception-handling` | `throw`, `try`, `catch` and `finally` work like in JavaScript |
+| `--fuel` | The host can stop scripts that run too long, such as infinite loops |
 
-With neither flag the compiler produces the same output as upstream AssemblyScript.
+With none of these flags the compiler produces the same output as upstream AssemblyScript.
 Its whole test suite passes unchanged.
 
 The closure work uses [btc-vision/assemblyscript](https://github.com/btc-vision/assemblyscript)
@@ -77,6 +78,62 @@ try {
 * Uses the WebAssembly exception handling proposal (`try`/`catch`/`rethrow`).
   Browsers and Node.js support it.
 
+Time limits (`--fuel`)
+---------------------
+
+WebAssembly cannot be interrupted from outside, so a `while (true) {}` in a
+script would freeze the engine. With `--fuel`, scripts consume fuel as they run,
+and the module asks the host for more when it runs out, by calling the import
+`env.refuel(): i32`. The host returns more fuel to let the script continue, or
+0 to stop it. This is the same model as Luau's interrupt callback.
+
+Enforcing a time limit per call:
+
+```js
+const SLICE = 10000;     // fuel handed out at once: about 10,000 loop iterations
+let deadline = Infinity; // top-level code runs during instantiation and needs fuel, too
+
+const { instance } = await WebAssembly.instantiate(bytes, {
+  env: {
+    refuel() { return performance.now() < deadline ? SLICE : 0; },
+  },
+});
+const exports = instance.exports;
+
+function callScript(fn, ...args) {
+  deadline = performance.now() + 5; // 5 ms
+  try {
+    return fn(...args);
+  } catch (e) {
+    if (e instanceof WebAssembly.Exception && e.is(exports.__timeout_tag)) {
+      console.warn("script stopped: took too long");
+    } else throw e;
+  }
+}
+```
+
+* Loops consume fuel per iteration, and calls consume fuel only if the called
+  function can recurse. Other code always finishes on its own.
+* A stopped script cannot catch the stop: `catch` clauses don't see it and
+  `finally` clauses don't run, so the script can't keep itself alive.
+* The module keeps working after a stop. Other exports, closures and event
+  handlers can be called as before.
+* With `--enable exception-handling`, stopping throws an exception with the tag
+  exported as `__timeout_tag` (with `--exportRuntime`). Without it, stopping
+  traps (`RuntimeError: unreachable`). The host knows which call it stopped,
+  because its `refuel` returned 0.
+* Library code (the standard library and the runtime) is not instrumented, so a
+  script is never stopped in the middle of, say, a garbage collection. A single
+  library call cannot be interrupted, though. For example, sorting a huge array
+  with the default comparator runs to completion. A comparator written by the
+  script can be interrupted.
+* Fuel left over at the end of a call carries over to the next. That's at most
+  one slice, so keep slices small.
+
+Measured cost at `-O3`: 0–20% for loops, about 3% for code calling small
+helpers or closures, and up to 80% for deeply recursive code such as a naive
+Fibonacci. The `refuel` import is called once per slice.
+
 Integrating with an engine
 --------------------------
 
@@ -116,6 +173,9 @@ Integrating with an engine
 5. **Exceptions need engine support** for the WebAssembly exception handling
    proposal. Check this before relying on them in an embedded runtime.
 
+6. **Compile scripts with `--fuel`** and provide `env.refuel` (see above), so
+   that a script with an endless loop can't freeze the engine.
+
 Where the changes are
 ---------------------
 
@@ -125,16 +185,18 @@ The changes are kept small and localized so that upstream changes merge cleanly:
 |---|---|
 | `src/closures.ts` | Capture analysis, environments, closure creation and calls |
 | `src/exceptions.ts` | `throw`, `try`/`catch`/`finally`, stack pointer restoration |
+| `src/fuel.ts` | Fuel checks in loops and recursive functions, stopping scripts |
 | `std/assembly/closure.ts` | `ClosureEnv`, the GC-traced environment class |
 | `src/compiler.ts`, `flow.ts`, `program.ts`, `resolver.ts`, `builtins.ts` | Small hooks, each marked with a `TessaScript` comment |
 | `std/assembly/shared/feature.ts`, `src/common.ts`, `src/index-wasm.ts`, `cli/options.json`, `std/assembly/index.d.ts` | Feature flag `closures` and constant `ASC_FEATURE_CLOSURES` |
-| `tests/compiler/closures/`, `tests/compiler/exceptions/` | Tests |
+| `cli/options.json`, `cli/index.js`, `cli/index.d.ts`, `src/index-wasm.ts` | Option `--fuel` |
+| `tests/compiler/closures/`, `tests/compiler/exceptions/`, `tests/compiler/fuel/` | Tests |
 
 Run the tests:
 
 ```sh
 npm run build
-npm run test:compiler -- closures/scope closures/gc closures/minimal closures/semantics closures/basic closures/class closures/complex closures/stress exceptions/semantics exceptions/shadow-stack exceptions/host exceptions/errors exceptions/disabled exceptions/basic
+npm run test:compiler -- closures/scope closures/gc closures/minimal closures/semantics closures/basic closures/class closures/complex closures/stress exceptions/semantics exceptions/shadow-stack exceptions/host exceptions/errors exceptions/disabled exceptions/basic fuel/exceptions fuel/trap fuel/minimal fuel/disabled
 ```
 
 `closures/basic`, `class`, `complex`, `stress` and `exceptions/basic` are
@@ -166,6 +228,8 @@ upstream changes to:
 * `Compiler#compileReturnStatement`, `compileBreakStatement`,
   `compileContinueStatement`, `compileThrowStatement` and `compileTryStatement`,
   which call into `src/exceptions.ts`.
+* `Compiler#compileFunction`, `compileFile` and `compile`, which call into
+  `src/fuel.ts` after a function is compiled and at the end.
 * `Flow#fork`, which copies `envScope` and `finallyContext`.
 * `Feature` in `std/assembly/shared/feature.ts`. `Closures` takes the next free
   bit. If upstream claims that bit for a new feature, move `Closures` to the

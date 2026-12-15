@@ -1,0 +1,7 @@
+{
+  "asc_flags": [
+    "--fuel",
+    "--enable", "closures",
+    "--runtime", "minimal"
+  ]
+}

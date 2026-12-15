@@ -227,6 +227,10 @@ import {
 } from "./exceptions";
 
 import {
+  Fuel
+} from "./fuel";
+
+import {
   liftRequiresExportRuntime,
   lowerRequiresExportRuntime
 } from "./bindings/js";
@@ -287,6 +291,8 @@ export class Options {
   lowMemoryLimit: u32 = 0;
   /** If true, exports the runtime helpers. */
   exportRuntime: bool = false;
+  /** If true, inserts fuel checks into loops and functions (TessaScript). */
+  fuel: bool = false;
   /** Stack size in bytes, if using a stack. */
   stackSize: i32 = 0;
   /** Semantic major bundle version from root package.json */
@@ -492,6 +498,8 @@ export class Compiler extends DiagnosticEmitter {
   closures!: Closures;
   /** Exception handling support (TessaScript). */
   exceptions!: Exceptions;
+  /** Fuel checks (TessaScript). */
+  fuel!: Fuel;
 
   /** Compiles a {@link Program} to a {@link Module} using the specified options. */
   static compile(program: Program): Module {
@@ -543,6 +551,7 @@ export class Compiler extends DiagnosticEmitter {
     this.shadowStack = new ShadowStackPass(this);
     this.closures = new Closures(this);
     this.exceptions = new Exceptions(this);
+    this.fuel = new Fuel(this);
   }
 
   /** Performs compilation of the underlying {@link Program} to a {@link Module}. */
@@ -776,10 +785,13 @@ export class Compiler extends DiagnosticEmitter {
       }
     }
 
+    this.fuel.instrumentRecursion(); // TessaScript
+
     // Run custom passes
     if (hasShadowStack) {
       this.shadowStack.walkModule();
       this.exceptions.instrumentExports(); // TessaScript
+      this.fuel.instrumentExports(); // TessaScript
     }
     if (program.lookup("ASC_RTRACE") != null) {
       new RtraceMemory(this).walkModule();
@@ -1171,6 +1183,7 @@ export class Compiler extends DiagnosticEmitter {
         module.flatten(startFunctionBody)
       );
       startFunction.finalize(module, funcRef);
+      this.fuel.instrumentFunction(funcRef, file.source); // TessaScript
       previousBody.push(
         module.call(startFunction.internalName, null, TypeRef.None)
       );
@@ -1708,6 +1721,7 @@ export class Compiler extends DiagnosticEmitter {
         typesToRefs(instance.getNonParameterLocalTypes()),
         module.flatten(stmts, instance.signature.returnType.toRef())
       );
+      this.fuel.instrumentFunction(funcRef, declarationNode.range.source); // TessaScript
 
     // imported function
     } else if (instance.is(CommonFlags.Ambient)) {

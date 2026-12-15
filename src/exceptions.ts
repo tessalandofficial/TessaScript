@@ -181,7 +181,7 @@ export class Exceptions {
    * leaves them. Must run after the shadow stack pass.
    */
   instrumentExports(): void {
-    if (!this.hasTag || !this.hasShadowStack) return;
+    if (!(this.hasTag || this.compiler.fuel.timeoutTag) || !this.hasShadowStack) return;
     let compiler = this.compiler;
     let module = compiler.module;
     let moduleRef = module.ref;
@@ -324,10 +324,16 @@ export class Exceptions {
     if (spLocal >= 0) foreignStmts.push(this.makeStackPointerRestore(spLocal));
     foreignStmts.push(finallyExpr);
     foreignStmts.push(module.rethrow(outerTryLabel));
-    tryExpr = module.try(outerTryLabel, tryExpr, [ tag ], [
-      module.block(null, errorStmts),
-      module.block(null, foreignStmts)
-    ]);
+    let catchTags = [ tag ];
+    let catchBodies = [ module.block(null, errorStmts) ];
+    // A stopped script runs no more code, not even `finally` clauses
+    let timeoutTag = compiler.fuel.timeoutTag;
+    if (timeoutTag) {
+      catchTags.push(timeoutTag);
+      catchBodies.push(module.rethrow(outerTryLabel));
+    }
+    catchBodies.push(module.block(null, foreignStmts));
+    tryExpr = module.try(outerTryLabel, tryExpr, catchTags, catchBodies);
     stmts.push(module.block(context.dispatchLabel, [ tryExpr ]));
 
     // finally { ... }, on the normal path, then continue what was interrupted

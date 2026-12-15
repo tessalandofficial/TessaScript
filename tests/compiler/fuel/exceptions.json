@@ -1,0 +1,8 @@
+{
+  "asc_flags": [
+    "--fuel",
+    "--enable", "exception-handling",
+    "--enable", "closures",
+    "--exportRuntime"
+  ]
+}

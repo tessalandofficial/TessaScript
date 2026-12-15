@@ -201,6 +201,16 @@
     "type": "b",
     "default": false
   },
+  "fuel": {
+    "category": "Features",
+    "description": [
+      "Makes scripts interruptible. Loops and functions consume fuel,",
+      "and the import 'env.refuel(): i32' is called when it runs out.",
+      "It returns more fuel, or 0 to stop the script."
+    ],
+    "type": "b",
+    "default": false
+  },
   "stackSize": {
     "category": "Features",
     "description": [

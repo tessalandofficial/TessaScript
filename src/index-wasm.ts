@@ -152,6 +152,11 @@ export function setExportRuntime(options: Options, exportRuntime: bool): void {
   options.exportRuntime = exportRuntime;
 }
 
+/** Sets the `fuel` option (TessaScript). */
+export function setFuel(options: Options, fuel: bool): void {
+  options.fuel = fuel;
+}
+
 /** Default stack size. */
 export const DEFAULT_STACK_SIZE = 32768;
 
